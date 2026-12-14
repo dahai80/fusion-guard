@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "fusion-guard 变更日志", en: "fusion-guard Changelog"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.15
+version: 0.2.0-rc.16
 updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
@@ -26,6 +26,18 @@ Denial-verdict contract documentation — closes issue #52.
 
 ### Added
 - `docs/guides/agent-integration.md`: new section "Denials are verdicts, not failure signals" — contract confirmation companion to fusion-gateway#820-#823. Structural guard denials (path traversal, dangerous command, sensitive-data hit) must not increment harness `consecutive_failures`; gateway escalation headers (#821) must never route a guard-blocked action to a stronger model for re-approval; escalation ladders key on genuine failures only. Consistent with H8 (L4 no confirm path).
+
+## [0.2.0-rc.16] — 2026-12-14 (patch)
+
+PatchRedlineGuard + TraceSanitizer — closes issue #55.
+
+### Added
+- `fg-patch` crate (15th): `PatchRedlineGuard` validates unified diffs before `git apply` — forbidden paths (lockfiles incl. Cargo.lock, CI workflow dirs), path traversal, absolute/Windows drive paths; structured violations, hard reject. `touched_paths()` parses `+++`/`---`/`diff --git` headers with `/dev/null` deletion fallback. 12 tests.
+- `fg-redact::trace`: `TraceSanitizer` (wraps `Redactor` with trace/diff-blob framing; `sanitize_trace` redacts string fields recursively over generic JSONL — compatible with the future fusion-core TraceRecord v1 schema), `SanitizeReport` (per-pattern hits via new `Redactor::redact_detailed`, verdict clean/redacted/quarantined, malformed-line counting), `QuarantineStore` (one 0600 file per quarantined record; `private_key` hits quarantine instead of in-place masking; missing store/write failure sets `quarantine_failed` so callers never store as clean). 7 tests.
+
+### Fixed
+- `private_key` redaction pattern missed the plain `-----BEGIN PRIVATE KEY-----` PEM header (`[A-Z ]+` required an algorithm word); now `[A-Z ]*` — core DLP coverage fix found by the new trace tests.
+- `semantic_check_perf_baseline_under_cap` (P2-1) relaxed for debug builds (tree-sitter unoptimized 0.9-3.9s vs the 500ms release SLA) — guards the 4-grammar 27s regression, not CI machine noise.
 
 ## [0.2.0-rc.14] — 2026-11-26 (patch)
 
