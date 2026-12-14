@@ -4,6 +4,11 @@ use std::cmp::Reverse;
 use std::sync::OnceLock;
 use uuid::Uuid;
 
+// issue #55: trace/diff-blob framing (TraceSanitizer, SanitizeReport, QuarantineStore) built on
+// top of Redactor — used to sanitize agent traces and patch blobs before storage.
+pub mod trace;
+pub use trace::{PatternHit, QuarantineStore, SanitizeReport, SanitizeVerdict, TraceSanitizer};
+
 // issue #10/#13: credential pattern subset names (non-PII). Consumers configure this constant via
 // redact_credentials() or redact_with_patterns(), avoiding drift of hardcoded names as defs evolve.
 // PII subset = email/ipv4/credit_card/phone/id_number — after the issue #13 fixes (id_number GB
@@ -122,10 +127,10 @@ impl Redactor {
             // PEM blocks / OpenSSH / JWK — multi-line, highest priority, no overlap with short patterns.
             (
                 "private_key",
-                r#"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----|ssh-(?:rsa|ed25519|ecdsa) [A-Za-z0-9+/=]+|"(?:d|p|q|k|n)":\s*"[^"]+""#,
+                r#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|ssh-(?:rsa|ed25519|ecdsa) [A-Za-z0-9+/=]+|"(?:d|p|q|k|n)":\s*"[^"]+""#,
                 None,
                 ValidatorTag::None,
-                r#"-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----|ssh-(?:rsa|ed25519|ecdsa) [A-Za-z0-9+/=]+|"(?:d|p|q|k|n)":\s*"[^"]+""#,
+                r#"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|ssh-(?:rsa|ed25519|ecdsa) [A-Za-z0-9+/=]+|"(?:d|p|q|k|n)":\s*"[^"]+""#,
             ),
             // JWT three-segment form (eyJ… . eyJ… . …) — base64url, full match. Precedes bare digit
             // patterns (prevents accidental swallowing of 17+ digit substrings).
@@ -289,6 +294,14 @@ impl Redactor {
         Ok(Self { patterns })
     }
 
+    // issue #55: subset constructor — builds the full def set then retains only the named
+    // patterns (defs priority order preserved). Used by TraceSanitizer for the credential subset.
+    pub fn with_patterns(names: &[&str]) -> std::result::Result<Self, RedactError> {
+        let mut redactor = Self::new()?;
+        redactor.patterns.retain(|pd| names.contains(&pd.name));
+        Ok(redactor)
+    }
+
     // issue #7: exposes a serializable dump of the 15 redaction pattern definitions
     // (guard.redact.patterns.dump). Consumers (fusion-gateway PII SSOT) fetch it instead of
     // vendoring, eliminating manual lockstep. Ordered by defs priority (first accepted wins on
@@ -429,7 +442,34 @@ impl Redactor {
         out
     }
 
-    // issue #10/#13: redact only the credential subset (CREDENTIAL_PATTERNS), skipping PII
+    // issue #55: redact + per-pattern hit counts in one pass — SanitizeReport needs per-pattern
+    // attribution (which credential kinds appeared), which redact_counted's single integer cannot
+    // express. Same collect_spans semantics as redact(); counts grouped by name_tag.
+    pub fn redact_detailed(&self, content: &str) -> (String, Vec<crate::trace::PatternHit>) {
+        let spans = self.collect_spans(content);
+        if spans.is_empty() {
+            return (content.to_string(), Vec::new());
+        }
+        let mut hits: Vec<crate::trace::PatternHit> = Vec::new();
+        for m in &spans {
+            if let Some(existing) = hits.iter_mut().find(|h| h.name == m.name_tag) {
+                existing.count += 1;
+            } else {
+                hits.push(crate::trace::PatternHit {
+                    name: m.name_tag.to_string(),
+                    count: 1,
+                });
+            }
+        }
+        let mut ordered = spans;
+        ordered.sort_by_key(|m| Reverse(m.start));
+        let mut out = content.to_string();
+        for m in &ordered {
+            let repl = format!("[REDACTED:{}]", m.name_tag);
+            out.replace_range(m.start..m.end, &repl);
+        }
+        (out, hits)
+    }
     // (email/ipv4/credit_card/phone/id_number). Before issue #13, consumers (fusion-memory) kept
     // their own local PII redaction and took only the credential subset because of the 3 fg-redact
     // PII defects (idcard wrongly swallowed by credit_card / id_number swallowing long digit

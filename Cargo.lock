@@ -505,6 +505,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fg-patch"
+version = "0.2.0-rc.15"
+dependencies = [
+ "serde",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
 name = "fg-peercred"
 version = "0.2.0-rc.15"
 dependencies = [

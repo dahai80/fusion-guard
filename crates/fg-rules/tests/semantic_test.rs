@@ -190,9 +190,15 @@ fn semantic_check_perf_baseline_under_cap() {
     assert!(hits.is_empty(), "P2-1: clean code must have no hits");
     // SLA: heuristic 1-grammar parse < 500ms (256KB Python single grammar,
     // leaving ample margin against the 2s hard timeout).
+    // Debug builds run tree-sitter ~2-8x slower unoptimized (measured 0.9-3.9s for the same
+    // 256KB input that passes <500ms in release, varying with parallel-test machine load) —
+    // relax the bound there so the baseline guards the 4-grammar 27s regression it was written
+    // for, not debug-build machine noise.
+    let sla_ms = if cfg!(debug_assertions) { 5000 } else { 500 };
     assert!(
-        elapsed < std::time::Duration::from_millis(500),
-        "P2-1: in-cap heuristic 1-grammar parse must be < 500ms (SLA guard), got {:?}",
+        elapsed < std::time::Duration::from_millis(sla_ms),
+        "P2-1: in-cap heuristic 1-grammar parse must be < {}ms (SLA guard), got {:?}",
+        sla_ms,
         elapsed
     );
 }
