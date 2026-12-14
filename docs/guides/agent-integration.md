@@ -7,8 +7,8 @@ doc_type: guide
 title: {zh: "将 Agent 接入 fusion-guard", en: "Integrating an Agent with fusion-guard"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.10
-updated: 2026-11-07
+version: 0.2.0-rc.15
+updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
   - crates/fg-pyo3/src/lib.rs
@@ -98,3 +98,14 @@ The daemon persists every evaluate/confirm/audit call to the hash-chained store 
 ## Failure posture / 失败姿态
 
 The daemon fails closed: on timeout or internal error, treat the action as blocked. An agent that "retries until pass" defeats the platform — surface the block to the user instead of looping.
+
+## Denials are verdicts, not failure signals / 拒绝是判定而非失败信号
+
+A structural guard denial — path traversal, dangerous command, sensitive-data hit — is a **verdict**, not a failure signal (issue #52, companion to fusion-gateway#820-#823):
+
+- A harness wrapping the agent must NOT increment its `consecutive_failures` counter when `guard.evaluate` returns `action == "block"`. Escalation logic that retries on failure would otherwise interpret a security denial the same way as a transient model error.
+- Escalation channels (e.g. the gateway escalation header, fusion-gateway#821) must never be used to route a guard-blocked action to a stronger model for re-approval. A denial means the action is unauthorized — capability is not the missing ingredient.
+- Guard is the enforcement point; the gateway's trust gate on untrusted escalation headers (#821) is defense-in-depth, but the caller-side rule above is what closes the loophole.
+- There is no re-approval path in guard either: L4 blocks absolutely (no `guard.confirm` path, H8). Only L3 `requires_approval` verdicts carry a one-time `action_id` for human confirmation — and confirming an L3 verdict re-evaluates the same action with human sign-off, it does not "try harder".
+
+If you need an escalation ladder, key it on genuine failures (model errors, timeouts, malformed output) — never on guard verdicts.
