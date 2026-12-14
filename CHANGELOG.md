@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "fusion-guard 变更日志", en: "fusion-guard Changelog"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.14
-updated: 2026-11-26
+version: 0.2.0-rc.15
+updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -19,6 +19,13 @@ source_of_truth:
 All notable changes to fusion-guard are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/), semver versioning.
 
 ## [Unreleased]
+
+## [0.2.0-rc.15] — 2026-12-14 (patch)
+
+Denial-verdict contract documentation — closes issue #52.
+
+### Added
+- `docs/guides/agent-integration.md`: new section "Denials are verdicts, not failure signals" — contract confirmation companion to fusion-gateway#820-#823. Structural guard denials (path traversal, dangerous command, sensitive-data hit) must not increment harness `consecutive_failures`; gateway escalation headers (#821) must never route a guard-blocked action to a stronger model for re-approval; escalation ladders key on genuine failures only. Consistent with H8 (L4 no confirm path).
 
 ## [0.2.0-rc.14] — 2026-11-26 (patch)
 
