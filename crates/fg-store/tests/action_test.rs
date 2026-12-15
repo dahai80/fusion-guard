@@ -89,7 +89,11 @@ fn put_confirm_approved_consumes() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
     let v = confirm(&store, &id.to_string(), true, "tester", "default").unwrap();
     assert_eq!(v.action, SafetyAction::Allow);
@@ -103,7 +107,11 @@ fn confirm_rejected_blocks() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
     let v = confirm(&store, &id.to_string(), false, "tester", "default").unwrap();
     assert_eq!(v.action, SafetyAction::Block);
@@ -117,7 +125,11 @@ fn l4_absolute_rejects_confirm() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L4, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L4, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
     let err = confirm(&store, &id.to_string(), true, "tester", "default").unwrap_err();
     assert!(matches!(err, ActionError::AbsoluteBlock(_)));
@@ -142,7 +154,7 @@ fn no_action_id_skips() {
     let (store, _p) = open_store();
     let mut v = verdict(uuid::Uuid::new_v4(), RiskLevel::L1, SafetyAction::Allow);
     v.action_id = None;
-    store.actions().put(&v, "default").unwrap();
+    store.actions().put(&v, "default", "").unwrap();
 }
 
 #[test]
@@ -151,7 +163,11 @@ fn evict_expired_removes_old() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
     let n = store.actions().evict_expired().unwrap();
     assert_eq!(n, 0, "fresh action not evicted");
@@ -166,7 +182,7 @@ fn c9_h8_checks_risk_column_not_json() {
     let id = uuid::Uuid::new_v4();
     let mut v = verdict(id, RiskLevel::L4, SafetyAction::Block);
     v.requires_approval = false;
-    store.actions().put(&v, "default").unwrap();
+    store.actions().put(&v, "default", "").unwrap();
 
     // Tamper verdict_json: "l4" -> "l3" (risk_level column untouched = L4). C11 lowercase.
     tamper_verdict_json(&path, &id.to_string(), "\"l3\"");
@@ -179,7 +195,7 @@ fn c9_h8_checks_risk_column_not_json() {
     // L3 put -> tamper JSON to l4, column stays L3 -> cross-check yields RiskTampered.
     let id2 = uuid::Uuid::new_v4();
     let v2 = verdict(id2, RiskLevel::L3, SafetyAction::Block);
-    store.actions().put(&v2, "default").unwrap();
+    store.actions().put(&v2, "default", "").unwrap();
     tamper_verdict_json(&path, &id2.to_string(), "\"l4\"");
     let err = confirm(&store, &id2.to_string(), true, "tester", "default").unwrap_err();
     assert!(
@@ -195,7 +211,11 @@ fn c20_cross_tenant_confirm_denied() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "tenant-a")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "tenant-a",
+            "",
+        )
         .unwrap();
     let v = confirm(&store, &id.to_string(), true, "a-user", "tenant-a").unwrap();
     assert_eq!(v.action, SafetyAction::Allow);
@@ -206,6 +226,7 @@ fn c20_cross_tenant_confirm_denied() {
         .put(
             &verdict(id2, RiskLevel::L3, SafetyAction::Block),
             "tenant-a",
+            "",
         )
         .unwrap();
     let err = confirm(&store, &id2.to_string(), true, "b-user", "tenant-b").unwrap_err();
@@ -222,7 +243,11 @@ fn l2_confirm_audit_atomic_persisted() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
     let v = confirm(&store, &id.to_string(), true, "tester", "default").unwrap();
     assert_eq!(v.action, SafetyAction::Allow);

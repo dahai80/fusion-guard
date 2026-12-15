@@ -194,7 +194,7 @@ fn concurrent_mixed_risk_chain_stays_intact_single_writer() {
                     category_hint: None,
                 };
                 store_cl
-                    .append_event("default", &v, format!("raw-t{}-i{}", t, i), "tester")
+                    .append_event("default", &v, format!("raw-t{}-i{}", t, i), "tester", "")
                     .unwrap();
             }
         });

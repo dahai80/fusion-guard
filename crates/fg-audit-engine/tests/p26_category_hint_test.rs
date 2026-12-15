@@ -67,7 +67,7 @@ async fn hint_raises_floor_from_l1_to_l2() {
 
     // ls /tmp: no rule hits, infer_category → "read" (L1 Allow).
     let no_hint = engine
-        .evaluate("ls /tmp", 0, "default", ContentType::Shell, None)
+        .evaluate("ls /tmp", 0, "default", ContentType::Shell, None, "")
         .unwrap();
     assert_eq!(
         no_hint.risk_level,
@@ -79,7 +79,14 @@ async fn hint_raises_floor_from_l1_to_l2() {
 
     // Same content + hint "network": floor L2 > L1 → raised to L2, action Redact.
     let with_hint = engine
-        .evaluate("ls /tmp", 0, "default", ContentType::Shell, Some("network"))
+        .evaluate(
+            "ls /tmp",
+            0,
+            "default",
+            ContentType::Shell,
+            Some("network"),
+            "",
+        )
         .unwrap();
     assert_eq!(
         with_hint.risk_level,
@@ -120,6 +127,7 @@ async fn hint_never_lowers_l4_block() {
             "default",
             ContentType::Shell,
             Some("read"),
+            "",
         )
         .unwrap();
     assert_eq!(
@@ -161,7 +169,7 @@ async fn hint_floor_below_current_no_change() {
     let engine = AuditEngine::new(store.clone()).unwrap();
 
     let no_hint = engine
-        .evaluate("rm -rf /tmp/y", 0, "default", ContentType::Shell, None)
+        .evaluate("rm -rf /tmp/y", 0, "default", ContentType::Shell, None, "")
         .unwrap();
     assert_eq!(no_hint.risk_level, RiskLevel::L4, "baseline L4");
     assert_eq!(no_hint.action, SafetyAction::Block);
@@ -173,6 +181,7 @@ async fn hint_floor_below_current_no_change() {
             "default",
             ContentType::Shell,
             Some("shell_exec"),
+            "",
         )
         .unwrap();
     // shell_exec floor L2 < current L4 → unchanged (the floor only raises; below current it has no effect).

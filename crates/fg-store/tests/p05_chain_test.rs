@@ -200,6 +200,7 @@ async fn dead_letter_verify_and_reimport() {
             approved_by: None,
             seatbelt_required: true,
             outcome: "blocked".into(),
+            request_id: String::new(),
             prev_hash: String::new(),
             event_hash: String::new(),
         };
@@ -279,6 +280,7 @@ async fn dead_letter_tamper_detected_and_reimport_aborts() {
             approved_by: None,
             seatbelt_required: true,
             outcome: "blocked".into(),
+            request_id: String::new(),
             prev_hash: String::new(),
             event_hash: String::new(),
         };

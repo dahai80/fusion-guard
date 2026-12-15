@@ -499,7 +499,8 @@ impl PyGuardClient {
     ///               | "json"/"yaml"/"text" (regex only, skip tokenizer+semantic)
     /// category_hint: caller category hint (H9, PRD §6.3) — guard infers authoritatively from content;
     ///                the hint only acts as a risk floor, raising the level but never lowering it. None = not passed (backward compatible).
-    #[pyo3(signature = (content, caller_epoch=0, tenant_id=None, requester=None, content_type="shell", category_hint=None))]
+    #[pyo3(signature = (content, caller_epoch=0, tenant_id=None, requester=None, content_type="shell", category_hint=None, request_id=None))]
+    #[allow(clippy::too_many_arguments)]
     fn evaluate(
         &self,
         content: String,
@@ -508,6 +509,7 @@ impl PyGuardClient {
         requester: Option<String>,
         content_type: &str,
         category_hint: Option<String>,
+        request_id: Option<String>,
     ) -> PyResult<PyGuardVerdict> {
         let mut params = serde_json::json!({
             "action": "evaluate",
@@ -524,11 +526,36 @@ impl PyGuardClient {
         if let Some(h) = category_hint {
             params["category_hint"] = Value::String(h);
         }
+        // Issue #58: optional correlation id, persisted on the audit row for block_provenance lookup.
+        if let Some(rid) = request_id {
+            params["request_id"] = Value::String(rid);
+        }
         let res = self
             .client()
             .call("guard.evaluate", params)
             .map_err(map_rpc_err)?;
         parse_verdict(res)
+    }
+
+    /// block_provenance(request_id, tenant_id=None) -> dict
+    /// Issue #58: guard-verified block provenance — whether a recent failure was caused by a guard
+    /// deny (guard_deny) or HIGH_RISK confirm-deny (high_risk_confirm_deny). Gateway escalation gate
+    /// consumes this instead of trusting caller-declared error classes.
+    fn block_provenance(
+        &self,
+        py: Python<'_>,
+        request_id: String,
+        tenant_id: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut params = serde_json::json!({ "request_id": request_id });
+        if let Some(t) = tenant_id {
+            params["tenant_id"] = Value::String(t);
+        }
+        let res = self
+            .client()
+            .call("guard.block_provenance", params)
+            .map_err(map_rpc_err)?;
+        json_to_py(py, res)
     }
 
     /// list_rules() -> (list[NativeGuardRule], int epoch)

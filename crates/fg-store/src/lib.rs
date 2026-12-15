@@ -158,6 +158,11 @@ pub struct AuditEvent {
     pub approved_by: Option<String>,
     pub seatbelt_required: bool,
     pub outcome: String,
+    // Issue #58: caller-supplied correlation id (guard.evaluate request_id / guard.audit trigger_id).
+    // Correlation metadata only — deliberately NOT part of payload_bytes (hash formula unchanged so
+    // legacy rows still verify); block provenance cross-checks hashed verdict/outcome fields anyway.
+    #[serde(default)]
+    pub request_id: String,
     pub prev_hash: String,
     pub event_hash: String,
 }
@@ -608,6 +613,7 @@ impl AuditStore {
             approved_by: None,
             seatbelt_required: false,
             outcome: "allowed".to_string(),
+            request_id: String::new(),
             prev_hash: String::new(),
             event_hash: String::new(),
         };
@@ -661,6 +667,7 @@ impl AuditStore {
             approved_by: None,
             seatbelt_required: false,
             outcome: outcome.to_string(),
+            request_id: String::new(),
             prev_hash: String::new(),
             event_hash: String::new(),
         };
@@ -694,6 +701,7 @@ impl AuditStore {
             approved_by: Some(approved_by.to_string()),
             seatbelt_required: verdict.seatbelt_required,
             outcome: outcome.to_string(),
+            request_id: String::new(),
             prev_hash: String::new(),
             event_hash: String::new(),
         };
@@ -717,6 +725,7 @@ impl AuditStore {
         verdict: &GuardVerdict,
         raw_redacted: String,
         requester: &str,
+        request_id: &str,
     ) -> Result<AuditEvent, rusqlite::Error> {
         let high_risk = matches!(verdict.risk_level, RiskLevel::L3 | RiskLevel::L4)
             || verdict.action == SafetyAction::Block;
@@ -731,6 +740,7 @@ impl AuditStore {
             event_type: "evaluate".to_string(),
             tenant_id: tenant_id.to_string(),
             requester: requester.to_string(),
+            request_id: request_id.to_string(),
             action: raw_redacted,
             inferred_category: verdict.inferred_category.clone(),
             verdict_json: serde_json::to_string(verdict).unwrap_or_default(),
@@ -942,6 +952,26 @@ impl AuditStore {
     // P1-6: record view of filtered pagination + cursor/has_more computation. If the extra fetched row exists →
     // has_more=true and that row is not returned (only the first limit rows); next_cursor = the limit-th row
     // (last row of the returned set) as "ts\x1faudit_id".
+    // Issue #58: guard-verified block provenance lookup (read path — read_conn, no writer lock).
+    pub fn find_block_provenance(&self, request_id: &str, tenant_id: &str) -> BlockProvenance {
+        let conn = recover_lock!(self.read_conn.lock(), "read conn (block provenance)");
+        match find_block_provenance_impl(&conn, request_id, tenant_id) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "block provenance lookup failed");
+                // Fail visible in log, fail closed in semantics: unproven = not blocked, but the
+                // caller (gateway) treats absent provenance as security-classified anyway.
+                BlockProvenance {
+                    blocked: false,
+                    code: String::new(),
+                    reason: String::new(),
+                    rule_id: String::new(),
+                    ts: 0,
+                }
+            }
+        }
+    }
+
     pub fn list_filtered_page(&self, f: &AuditListFilter) -> AuditListPage {
         let events = match self.list_events_filtered(f) {
             Ok(e) => e,
@@ -2190,11 +2220,13 @@ CREATE TABLE IF NOT EXISTS audit_events (
     approved_by TEXT,
     seatbelt_required INTEGER NOT NULL,
     outcome TEXT NOT NULL,
+    request_id TEXT NOT NULL DEFAULT '',
     prev_hash TEXT NOT NULL DEFAULT '',
     event_hash TEXT NOT NULL DEFAULT '',
     key_version INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_request ON audit_events(request_id, tenant_id);
 CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_events(tenant_id);
 
 CREATE TABLE IF NOT EXISTS rules (
@@ -2312,8 +2344,8 @@ fn insert_audit_event(
         "INSERT INTO audit_events
          (audit_id, ts, event_type, tenant_id, requester, action,
           inferred_category, verdict_json, approved_by, seatbelt_required, outcome,
-          prev_hash, event_hash, key_version)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+          request_id, prev_hash, event_hash, key_version)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![
             ev.audit_id.to_string(),
             ev.ts.to_rfc3339(),
@@ -2326,6 +2358,7 @@ fn insert_audit_event(
             ev.approved_by,
             ev.seatbelt_required as i64,
             ev.outcome,
+            ev.request_id,
             prev_hash,
             event_hash,
             key_version,
@@ -2369,8 +2402,8 @@ pub(crate) fn insert_audit_event_tx(
         "INSERT INTO audit_events
          (audit_id, ts, event_type, tenant_id, requester, action,
           inferred_category, verdict_json, approved_by, seatbelt_required, outcome,
-          prev_hash, event_hash, key_version)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+          request_id, prev_hash, event_hash, key_version)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![
             ev.audit_id.to_string(),
             ev.ts.to_rfc3339(),
@@ -2383,6 +2416,7 @@ pub(crate) fn insert_audit_event_tx(
             ev.approved_by,
             ev.seatbelt_required as i64,
             ev.outcome,
+            ev.request_id,
             prev_hash,
             event_hash,
             key_version,
@@ -2608,7 +2642,87 @@ fn migrate_audit_chain(conn: &Connection) -> rusqlite::Result<()> {
         )?;
         tracing::info!("migrated rule_mutations: added key_version column (P1-2)");
     }
+    // Issue #58: request_id correlation column (default '' = no correlation id; legacy rows qualify).
+    if !has_column(conn, "audit_events", "request_id")? {
+        conn.execute(
+            "ALTER TABLE audit_events ADD COLUMN request_id TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+        tracing::info!("migrated audit_events: added request_id column (issue #58)");
+    }
     Ok(())
+}
+
+// Issue #58 (fusion-gateway#833 companion): guard-verified block provenance. The gateway's
+// escalation gate currently trusts caller-declared error classes; this query lets it verify
+// against the audit chain whether a recent failure was caused by a guard deny or a HIGH_RISK
+// confirm-deny. Stable codes match the gateway's known-code vocabulary (agent-integration.md).
+#[derive(Debug, Clone, Serialize)]
+pub struct BlockProvenance {
+    pub blocked: bool,
+    /// "guard_deny" (evaluate Block) | "high_risk_confirm_deny" (confirm rejected); empty when not blocked.
+    pub code: String,
+    pub reason: String,
+    /// Matched rule name (verdict inferred_category) or confirm context; empty when not blocked.
+    pub rule_id: String,
+    /// Unix seconds of the matched audit row; 0 when not blocked.
+    pub ts: i64,
+}
+
+pub fn find_block_provenance_impl(
+    conn: &Connection,
+    request_id: &str,
+    tenant_id: &str,
+) -> rusqlite::Result<BlockProvenance> {
+    let mut stmt = conn.prepare(
+        "SELECT ts, event_type, outcome, verdict_json, inferred_category
+         FROM audit_events
+         WHERE request_id = ?1 AND tenant_id = ?2
+         ORDER BY ts DESC, rowid DESC LIMIT 20",
+    )?;
+    let rows = stmt.query_map(params![request_id, tenant_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    for r in rows {
+        let (ts_str, event_type, outcome, verdict_json, category) = r?;
+        let blocked_hit = (event_type == "evaluate" && outcome == "blocked")
+            || (event_type == "confirm" && outcome == "rejected");
+        if !blocked_hit {
+            continue;
+        }
+        let ts = chrono::DateTime::parse_from_rfc3339(&ts_str)
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0);
+        let reason = serde_json::from_str::<serde_json::Value>(&verdict_json)
+            .ok()
+            .and_then(|v| v.get("reason").and_then(|x| x.as_str()).map(String::from))
+            .unwrap_or_default();
+        let code = if event_type == "confirm" {
+            "high_risk_confirm_deny"
+        } else {
+            "guard_deny"
+        };
+        return Ok(BlockProvenance {
+            blocked: true,
+            code: code.to_string(),
+            reason,
+            rule_id: category,
+            ts,
+        });
+    }
+    Ok(BlockProvenance {
+        blocked: false,
+        code: String::new(),
+        reason: String::new(),
+        rule_id: String::new(),
+        ts: 0,
+    })
 }
 
 fn row_to_event(row: &rusqlite::Row) -> rusqlite::Result<AuditEvent> {
@@ -2630,6 +2744,8 @@ fn row_to_event(row: &rusqlite::Row) -> rusqlite::Result<AuditEvent> {
         approved_by: row.get(8)?,
         seatbelt_required: row.get::<_, i64>(9)? != 0,
         outcome: row.get(10)?,
+        // request_id not in the fixed 0-12 column list (legacy rows + provenance reads it via its own query)
+        request_id: String::new(),
         prev_hash: row.get(11)?,
         event_hash: row.get(12)?,
     })
