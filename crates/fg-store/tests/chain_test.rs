@@ -55,7 +55,7 @@ async fn chain_links_verify_clean() {
     for i in 0..5 {
         let v = verdict(SafetyAction::Block, RiskLevel::L4, &format!("cat-{}", i));
         store
-            .append_event("alpha", &v, format!("rm -rf /{}", i), "tester")
+            .append_event("alpha", &v, format!("rm -rf /{}", i), "tester", "")
             .unwrap();
     }
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -81,7 +81,7 @@ async fn tamper_outcome_detected() {
     let store = AuditStore::open(&path).unwrap();
     let v = verdict(SafetyAction::Block, RiskLevel::L4, "rm-rf");
     store
-        .append_event("alpha", &v, "rm -rf /x".into(), "tester")
+        .append_event("alpha", &v, "rm -rf /x".into(), "tester", "")
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -111,7 +111,7 @@ async fn mixed_hashed_unhashed_counted() {
     let store = AuditStore::open(&path).unwrap();
     let v = verdict(SafetyAction::Block, RiskLevel::L4, "rm-rf");
     store
-        .append_event("alpha", &v, "rm -rf /x".into(), "tester")
+        .append_event("alpha", &v, "rm -rf /x".into(), "tester", "")
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 

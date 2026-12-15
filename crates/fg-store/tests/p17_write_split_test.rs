@@ -104,7 +104,11 @@ fn pending_actions_lives_in_action_db_not_audit_db() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
 
     // audit.db (db_path) main: pending_actions must not exist (migrated to action.db).
@@ -163,7 +167,11 @@ fn confirm_atomic_across_split_dbs() {
     let id = uuid::Uuid::new_v4();
     store
         .actions()
-        .put(&verdict(id, RiskLevel::L3, SafetyAction::Block), "default")
+        .put(
+            &verdict(id, RiskLevel::L3, SafetyAction::Block),
+            "default",
+            "",
+        )
         .unwrap();
 
     // confirm: audit_writer ATTACHes action.db; the cross-db transaction makes the audit_events INSERT + consumed

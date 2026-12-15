@@ -511,19 +511,25 @@ impl IpcServer {
                 // Default None (backward compatible). Guard infers the category from content as the authority (H9);
                 // the hint only acts as a risk floor (max(inferred, hits, hint)), raising the level but never lowering it.
                 let category_hint = s_param(&req.params, "category_hint", 6).map(|s| s.to_string());
+                // Issue #58: optional caller correlation id, persisted on the audit row so
+                // guard.block_provenance can verify block provenance later (gateway escalation gate).
+                let request_id = s_param(&req.params, "request_id", 7)
+                    .unwrap_or("")
+                    .to_string();
                 let verdict = self.engine.evaluate(
                     content,
                     caller_epoch,
                     &tenant_id,
                     content_type,
                     category_hint.as_deref(),
+                    &request_id,
                 )?;
                 let redacted = verdict.redacted_content.clone().unwrap_or_default();
                 let high_risk = matches!(verdict.risk_level, RiskLevel::L3 | RiskLevel::L4)
                     || verdict.action == SafetyAction::Block;
-                if let Err(e) = self
-                    .audit
-                    .append_event(&tenant_id, &verdict, redacted, &requester)
+                if let Err(e) =
+                    self.audit
+                        .append_event(&tenant_id, &verdict, redacted, &requester, &request_id)
                 {
                     // C23/P0-G4 (H7 fail-closed): high-risk verdict audit persist failure → refuse to deliver the verdict
                     // (the gatekeeper must not allow high-risk actions without an audit credential). Losing a low-risk (L1/L2)
@@ -901,6 +907,39 @@ impl IpcServer {
                     "next_cursor": page.next_cursor,
                     "has_more": page.has_more
                 }))
+            }
+            // Issue #58 (fusion-gateway#833 companion): guard-verified block provenance. The gateway
+            // escalates only on operational failures; a guard deny / HIGH_RISK confirm-deny must never
+            // escalatable to cloud. Instead of trusting caller-declared error classes (X-Fusion-Escalation),
+            // the gateway queries the guard's audit chain by the request_id it passed to guard.evaluate.
+            // Response: {blocked, code, reason, rule_id, ts} — blocked=false = unproven (gateway stays fail-closed).
+            "guard.block_provenance" => {
+                let request_id =
+                    s_param(&req.params, "request_id", 0).ok_or(GuardError::InvalidParams)?;
+                if request_id.is_empty() {
+                    return Err(GuardError::InvalidParams);
+                }
+                let tenant_id =
+                    s_param(&req.params, "tenant_id", 1).unwrap_or(fg_store::DEFAULT_TENANT);
+                if !identity.tenant_allowed(tenant_id) {
+                    tracing::warn!(
+                        method = "guard.block_provenance",
+                        uid = identity.uid,
+                        tenant = %tenant_id,
+                        "cross-tenant block_provenance denied (P0-1)"
+                    );
+                    return Err(GuardError::Unauthorized(
+                        "tenant not authorized for caller".into(),
+                    ));
+                }
+                let p = self.audit.find_block_provenance(request_id, tenant_id);
+                tracing::info!(
+                    method = "guard.block_provenance",
+                    request_id = %request_id,
+                    blocked = p.blocked,
+                    "block_provenance handled"
+                );
+                Ok(serde_json::to_value(&p)?)
             }
             "guard.audit.verify" => {
                 // P0-1 (audit §1.1): verify is tenant-scoped. Non-admin → forced to its authorized tenant

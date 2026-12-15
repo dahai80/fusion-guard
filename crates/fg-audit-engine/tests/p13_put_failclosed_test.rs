@@ -50,7 +50,7 @@ async fn l3_put_failure_refuses_evaluate() {
 
     // baseline: a normal L3 verdict returns a verdict with action_id (put succeeds).
     let ok = engine
-        .evaluate("echo $(whoami)", 0, "default", ContentType::Shell, None)
+        .evaluate("echo $(whoami)", 0, "default", ContentType::Shell, None, "")
         .unwrap();
     assert!(
         ok.requires_approval || ok.action == SafetyAction::Block,
@@ -66,7 +66,7 @@ async fn l3_put_failure_refuses_evaluate() {
     }
 
     // put failure → evaluate fail-closed, returns Engine err (not a verdict with action_id).
-    let res = engine.evaluate("echo $(id)", 0, "default", ContentType::Shell, None);
+    let res = engine.evaluate("echo $(id)", 0, "default", ContentType::Shell, None, "");
     assert!(
         matches!(res, Err(GuardError::Engine(_))),
         "L3 put failure must fail-closed (P1-3), got {:?}",
@@ -92,7 +92,7 @@ async fn l4_put_failure_refuses_evaluate() {
     let engine = AuditEngine::new(store.clone()).unwrap();
 
     let ok = engine
-        .evaluate("rm -rf /", 0, "default", ContentType::Shell, None)
+        .evaluate("rm -rf /", 0, "default", ContentType::Shell, None, "")
         .unwrap();
     assert_eq!(ok.action, SafetyAction::Block, "baseline L4 Block");
     assert!(ok.action_id.is_some());
@@ -103,7 +103,7 @@ async fn l4_put_failure_refuses_evaluate() {
         w.execute_batch("DROP TABLE pending_actions").unwrap();
     }
 
-    let res = engine.evaluate("rm -rf /etc", 0, "default", ContentType::Shell, None);
+    let res = engine.evaluate("rm -rf /etc", 0, "default", ContentType::Shell, None, "");
     assert!(
         matches!(res, Err(GuardError::Engine(_))),
         "L4 put failure must fail-closed (P1-3, H7 durable consistency), got {:?}",

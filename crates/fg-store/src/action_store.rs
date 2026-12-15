@@ -49,7 +49,8 @@ impl ActionStore {
                 created_ts INTEGER NOT NULL,
                 consumed INTEGER NOT NULL DEFAULT 0,
                 ttl_secs INTEGER NOT NULL,
-                tenant_id TEXT NOT NULL DEFAULT 'default'
+                tenant_id TEXT NOT NULL DEFAULT 'default',
+                request_id TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_pending_ts ON pending_actions(created_ts);
             ",
@@ -59,12 +60,22 @@ impl ActionStore {
             "ALTER TABLE pending_actions ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'",
             [],
         );
+        // Issue #58 legacy DB migration: request_id correlation column (idempotent)
+        let _ = conn.execute(
+            "ALTER TABLE pending_actions ADD COLUMN request_id TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         Ok(Self {
             db: Mutex::new(conn),
         })
     }
 
-    pub fn put(&self, verdict: &GuardVerdict, tenant_id: &str) -> Result<(), ActionError> {
+    pub fn put(
+        &self,
+        verdict: &GuardVerdict,
+        tenant_id: &str,
+        request_id: &str,
+    ) -> Result<(), ActionError> {
         let action_id = match verdict.action_id {
             Some(id) => id.to_string(),
             None => return Ok(()),
@@ -75,9 +86,9 @@ impl ActionStore {
         let g = recover_lock!(self.db.lock(), "action db");
         g.execute(
             "INSERT OR REPLACE INTO pending_actions
-             (action_id, verdict_json, risk_level, created_ts, consumed, ttl_secs, tenant_id)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
-            params![action_id, j, risk, now, ACTION_TTL_SECS, tenant_id],
+             (action_id, verdict_json, risk_level, created_ts, consumed, ttl_secs, tenant_id, request_id)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7)",
+            params![action_id, j, risk, now, ACTION_TTL_SECS, tenant_id, request_id],
         )?;
         tracing::debug!(
             action_id = action_id,
@@ -129,7 +140,7 @@ impl ActionStore {
         let tx = w.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let row = tx
             .query_row(
-                "SELECT verdict_json, risk_level, created_ts, consumed, ttl_secs, tenant_id
+                "SELECT verdict_json, risk_level, created_ts, consumed, ttl_secs, tenant_id, request_id
                  FROM action.pending_actions WHERE action_id = ?1",
                 params![action_id],
                 |r| {
@@ -139,11 +150,12 @@ impl ActionStore {
                     let consumed: i64 = r.get(3)?;
                     let ttl: i64 = r.get(4)?;
                     let tenant: String = r.get(5)?;
-                    Ok((j, risk, created, consumed, ttl, tenant))
+                    let rid: String = r.get(6).unwrap_or_default();
+                    Ok((j, risk, created, consumed, ttl, tenant, rid))
                 },
             )
             .optional()?;
-        let (j, risk, created, consumed, ttl, stored_tenant) =
+        let (j, risk, created, consumed, ttl, stored_tenant, stored_request_id) =
             row.ok_or_else(|| ActionError::NotFound(action_id.to_string()))?;
         let mut verdict: GuardVerdict = serde_json::from_str(&j)?;
 
@@ -219,6 +231,9 @@ impl ActionStore {
             approved_by: Some(approved_by.to_string()),
             seatbelt_required: verdict.seatbelt_required,
             outcome: outcome.to_string(),
+            // Issue #58: carry the evaluate-time correlation id onto the confirm event so
+            // guard.block_provenance reports high_risk_confirm_deny for the same request_id.
+            request_id: stored_request_id,
             prev_hash: String::new(),
             event_hash: String::new(),
         };

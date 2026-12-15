@@ -43,7 +43,7 @@ async fn high_risk_sync_persist() {
     let store = AuditStore::open(&path).unwrap();
     let v = verdict(SafetyAction::Block, RiskLevel::L4, "rm-rf");
     store
-        .append_event("alpha", &v, "rm -rf /x".into(), "tester")
+        .append_event("alpha", &v, "rm -rf /x".into(), "tester", "")
         .unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
@@ -62,7 +62,7 @@ async fn low_risk_async_batch() {
     let v = verdict(SafetyAction::Allow, RiskLevel::L1, "clean");
     for i in 0..5 {
         store
-            .append_event("beta", &v, format!("ls {}", i), "tester")
+            .append_event("beta", &v, format!("ls {}", i), "tester", "")
             .unwrap();
     }
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -83,9 +83,9 @@ async fn tenant_isolation() {
     let block = verdict(SafetyAction::Block, RiskLevel::L4, "rm-rf");
     let allow = verdict(SafetyAction::Allow, RiskLevel::L1, "clean");
     store
-        .append_event("t1", &block, "rm -rf".into(), "r")
+        .append_event("t1", &block, "rm -rf".into(), "r", "")
         .unwrap();
-    store.append_event("t2", &allow, "ls".into(), "r").unwrap();
+    store.append_event("t2", &allow, "ls".into(), "r", "");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let t1 = store.list_events(Some("t1"), 10).unwrap();

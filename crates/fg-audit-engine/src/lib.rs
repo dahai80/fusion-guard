@@ -106,6 +106,7 @@ impl AuditEngine {
         tenant_id: &str,
         content_type: ContentType,
         category_hint: Option<&str>,
+        request_id: &str,
     ) -> Result<GuardVerdict> {
         self.rules.check_epoch(caller_epoch)?;
         let hits = self.rules.evaluate_full_typed(content, content_type);
@@ -168,7 +169,7 @@ impl AuditEngine {
             // writes (pending put + H7 audit) happen in the same evaluate; durability must agree (H7 fail-closed
             // already landed on the audit side) → a put failure refuses the evaluation instead of returning a
             // verdict carrying an action_id.
-            if let Err(e) = self.store.actions().put(&verdict, tenant_id) {
+            if let Err(e) = self.store.actions().put(&verdict, tenant_id, request_id) {
                 tracing::error!(
                     error = %e,
                     action_id = ?verdict.action_id,
@@ -359,7 +360,7 @@ impl AuditEngine {
         // Events are mostly path/label text, not executable shell — use the Text scan stage (regex only, skipping
         // tokenizer/semantic). If target_path contains shell metacharacters, regex hits on rm-rf etc. still Block
         // (the rules do not depend on the tokenizer).
-        let verdict = self.evaluate(&content, 0, tenant_id, ContentType::Text, None)?;
+        let verdict = self.evaluate(&content, 0, tenant_id, ContentType::Text, None, trigger_id)?;
         // Three-state decision mapping (fusion-event contract): Block→block, L3 requires_approval→challenge,
         // everything else → pass.
         // Redact (L2 sensitive masking) maps to pass — already audit-logged, do not block the trigger (DLP masking
@@ -372,7 +373,7 @@ impl AuditEngine {
         let redacted = verdict.redacted_content.clone().unwrap_or_default();
         let ev = self
             .store
-            .append_event(tenant_id, &verdict, redacted, requester)
+            .append_event(tenant_id, &verdict, redacted, requester, trigger_id)
             .map_err(|e| fg_core::GuardError::Engine(format!("audit append failed: {e}")))?;
         tracing::info!(
             trigger_id = trigger_id,

@@ -7,8 +7,8 @@ doc_type: guide
 title: {zh: "将 Agent 接入 fusion-guard", en: "Integrating an Agent with fusion-guard"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.15
-updated: 2026-12-14
+version: 0.2.0-rc.17
+updated: 2026-12-15
 owner: "@dahai"
 source_of_truth:
   - crates/fg-pyo3/src/lib.rs
@@ -109,3 +109,37 @@ A structural guard denial — path traversal, dangerous command, sensitive-data 
 - There is no re-approval path in guard either: L4 blocks absolutely (no `guard.confirm` path, H8). Only L3 `requires_approval` verdicts carry a one-time `action_id` for human confirmation — and confirming an L3 verdict re-evaluates the same action with human sign-off, it does not "try harder".
 
 If you need an escalation ladder, key it on genuine failures (model errors, timeouts, malformed output) — never on guard verdicts.
+
+## Block provenance (guard-verified) / 阻断溯源（guard 验证）
+
+Callers can correlate a failure back to a guard denial instead of self-declaring the error class (issue #58, companion to fusion-gateway#833 — the gateway escalation gate consumes this to flip from caller-declared to guard-verified provenance):
+
+1. Pass an optional `request_id` (any caller-generated correlation string) to `guard.evaluate`. Guard persists it on the audit row (and on the `confirm` event if the verdict goes through `guard.confirm`).
+2. Query `guard.block_provenance {request_id, tenant_id?}` → `{blocked, code, reason, rule_id, ts}`:
+
+| Field | Meaning |
+|-------|---------|
+| `blocked` | `true` when the failure was caused by a guard deny or HIGH_RISK confirm-deny |
+| `code` | stable code, see vocabulary below; empty when not blocked |
+| `reason` | verdict reason (e.g. "destructive recursive delete"); empty when not blocked |
+| `rule_id` | matched rule name; empty when not blocked |
+| `ts` | Unix seconds of the matched audit row; 0 when not blocked |
+
+- `blocked=false` means **unproven**, not proven-safe. Consumers (the gateway escalation gate) must treat unproven as security-classified — fail closed.
+- The query is tenant-scoped (P0-1): a caller may only look up provenance for its own tenant.
+- The scope is recent history (latest 20 matching audit rows); query promptly after the failure, do not treat provenance as a permanent record API.
+
+### Stable code vocabulary
+
+Guard-produced codes surface to callers in this namespace (consumers may hard-block on any of these or on the `guard_` prefix):
+
+| Code | Source | Meaning |
+|------|--------|---------|
+| `guard_deny` | `guard.block_provenance` / evaluate | Action blocked by a guard rule (regex/tokenizer/semantic hit) |
+| `high_risk_confirm_deny` | `guard.block_provenance` / confirm | L3 verdict's human confirmation was rejected |
+| `permission_denied` | IPC error `-32001` | Caller not authorized for the tenant |
+| `stale_epoch` | IPC error `-32003` | Caller epoch behind guard's rule epoch |
+| `rate_limited` | IPC error `-32002` | Concurrency/rate limit, retry with backoff |
+| `confirm_rejected_*` | IPC error `-32010` | `guard.confirm` rejection (`absolute_block` / `consumed` / `expired`) |
+
+Any future guard-originated code will carry the `guard_` prefix. Codes NOT produced by guard (e.g. `policy_denied`, `sensitive_data_blocked` in the gateway's vocabulary) come from other enforcement points — check the producing component before keying on them.
