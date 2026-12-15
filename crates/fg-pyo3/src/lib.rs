@@ -541,6 +541,7 @@ impl PyGuardClient {
     /// Issue #58: guard-verified block provenance — whether a recent failure was caused by a guard
     /// deny (guard_deny) or HIGH_RISK confirm-deny (high_risk_confirm_deny). Gateway escalation gate
     /// consumes this instead of trusting caller-declared error classes.
+    #[pyo3(signature = (request_id, tenant_id=None))]
     fn block_provenance(
         &self,
         py: Python<'_>,
