@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "fusion-guard 变更日志", en: "fusion-guard Changelog"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.16
-updated: 2026-12-14
+version: 0.2.0-rc.17
+updated: 2026-12-15
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -26,6 +26,17 @@ Denial-verdict contract documentation — closes issue #52.
 
 ### Added
 - `docs/guides/agent-integration.md`: new section "Denials are verdicts, not failure signals" — contract confirmation companion to fusion-gateway#820-#823. Structural guard denials (path traversal, dangerous command, sensitive-data hit) must not increment harness `consecutive_failures`; gateway escalation headers (#821) must never route a guard-blocked action to a stronger model for re-approval; escalation ladders key on genuine failures only. Consistent with H8 (L4 no confirm path).
+
+## [0.2.0-rc.17] — 2026-12-15 (patch)
+
+Guard-verified block provenance over UDS — closes issue #58 (fusion-gateway#833 companion).
+
+### Added
+- `guard.evaluate` optional `request_id` param: caller correlation id persisted on the audit row (correlation metadata only — chain hash payload unchanged, legacy rows still verify). `guard.audit` D-10 path reuses `trigger_id`.
+- `guard.block_provenance {request_id, tenant_id?}` → `{blocked, code, reason, rule_id, ts}`: `guard_deny` (evaluate Block) / `high_risk_confirm_deny` (confirm rejected); tenant-scoped (P0-1), latest 20 rows; `blocked=false` = unproven (consumers fail closed).
+- `request_id` threaded through `pending_actions` (`put` → `confirm_atomic`) so confirm events carry the evaluate-time correlation id.
+- PyO3: `evaluate(request_id=...)` + `block_provenance()` on `NativeGuardClient`.
+- `docs/guides/agent-integration.md` "Block provenance (guard-verified)" section: stable code vocabulary (`guard_deny` / `high_risk_confirm_deny` / `-32001`/`-32003`/`-32002`/`-32010` mapping, `guard_` prefix guarantee).
 
 ## [0.2.0-rc.16] — 2026-12-14 (patch)
 
