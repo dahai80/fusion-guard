@@ -2226,7 +2226,6 @@ CREATE TABLE IF NOT EXISTS audit_events (
     key_version INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts DESC);
-CREATE INDEX IF NOT EXISTS idx_audit_request ON audit_events(request_id, tenant_id);
 CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_events(tenant_id);
 
 CREATE TABLE IF NOT EXISTS rules (
@@ -2643,6 +2642,8 @@ fn migrate_audit_chain(conn: &Connection) -> rusqlite::Result<()> {
         tracing::info!("migrated rule_mutations: added key_version column (P1-2)");
     }
     // Issue #58: request_id correlation column (default '' = no correlation id; legacy rows qualify).
+    // The idx_audit_request index is created here (not in SCHEMA) — on a legacy DB the SCHEMA batch
+    // runs before this ALTER and would fail with "no such column: request_id".
     if !has_column(conn, "audit_events", "request_id")? {
         conn.execute(
             "ALTER TABLE audit_events ADD COLUMN request_id TEXT NOT NULL DEFAULT ''",
@@ -2650,6 +2651,10 @@ fn migrate_audit_chain(conn: &Connection) -> rusqlite::Result<()> {
         )?;
         tracing::info!("migrated audit_events: added request_id column (issue #58)");
     }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_audit_request ON audit_events(request_id, tenant_id)",
+        [],
+    )?;
     Ok(())
 }
 
