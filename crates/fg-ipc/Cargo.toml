@@ -7,6 +7,8 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+fg-compliance = { path = "../fg-compliance" }
+base64 = "0.22"
 fg-core.workspace = true
 fg-audit-engine.workspace = true
 fg-rules.workspace = true

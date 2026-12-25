@@ -167,6 +167,11 @@ pub enum GuardError {
     // Prevents callers bypassing/polluting audit with a non-standard protocol (old code parsed the jsonrpc field but did not validate its value).
     #[error("invalid request: jsonrpc must be \"2.0\"")]
     InvalidRequest,
+    // Issue #62 (settlement P2): compliance policy denial (block not approvable,
+    // unknown acknowledged review, expired/missing approval, latest_pass fail-closed).
+    // Wire code -32012; message stays generic, detail in logs only.
+    #[error("compliance denied: {0}")]
+    ComplianceDenied(String),
     // H-B (product-audit §5): rule mutation methods (add/update/remove) callable only by admin (root).
     // Non-admin rule mutation → rejected (-32001, same wire code as Unauthorized but distinguished in logs).
     #[error("forbidden: rule mutation requires admin")]

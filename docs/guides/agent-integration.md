@@ -141,5 +141,28 @@ Guard-produced codes surface to callers in this namespace (consumers may hard-bl
 | `stale_epoch` | IPC error `-32003` | Caller epoch behind guard's rule epoch |
 | `rate_limited` | IPC error `-32002` | Concurrency/rate limit, retry with backoff |
 | `confirm_rejected_*` | IPC error `-32010` | `guard.confirm` rejection (`absolute_block` / `consumed` / `expired`) |
+| `compliance_denied` | IPC error `-32012` | Compliance policy denial (scan block approval, expired/mismatched approval, unscanned payload) |
 
 Any future guard-originated code will carry the `guard_` prefix. Codes NOT produced by guard (e.g. `policy_denied`, `sensitive_data_blocked` in the gateway's vocabulary) come from other enforcement points — check the producing component before keying on them.
+
+## Material admission + compliance scan / 物料准入 + 合规扫描 (issue #62)
+
+Guard is the single authority for the material-scope admission gate (settlement P2 — consolidates the Go and Python duplicates in fusion-console). All methods are deterministic: same input, same output, no model calls.
+
+### guard.admit.material
+
+`{tenant_id, source, kind?, facts}` → `{decision, reason?}`:
+
+- `decision: "admit"` — proceed.
+- `decision: "blocked_scope"` with `reason` from the canonical vocabulary: `restricted` / `no_llm` / `local_only` / `unknown_scope`.
+
+The gate applies to acquisition material only (`kind == "acquisition"`); other kinds pass through. Kindless legacy lines stay gated (conservative). Callers must not re-implement this check — query guard.
+
+### guard.compliance.scan / approve / recheck / latest_pass
+
+- `guard.compliance.scan {tenant_id, action, target, policy_version, artifacts?, approved_slots?, observed_slots?}` → verdict `{decision: block|review|pass, rules_version, policy_version, payload_hash, rule_ids, field_paths, current_review_ids, valid_until}`. Artifacts are `{name, content_b64, sow_declared?}`. Verdicts are persisted server-side — approvals can only honor decisions a real scan produced.
+- `guard.compliance.approve {..., decision, actor, current_review_ids, acknowledged_review_ids, valid_until}` binds a human approval to the exact presented verdict. `block` verdicts are never approvable; ack ids must be a subset of `current_review_ids`; decision + versions must match the persisted scan. Violations → `-32012`.
+- `guard.compliance.recheck {tenant_id, action, target, scan}` re-runs the scan: Tier 1 hits always block first; acknowledgements are reused only for the identical payload/action/target/policy version; a clean pass upgrades the persisted approval's rules_version.
+- `guard.compliance.latest_pass {tenant_id, action, target, payload_hash, policy_version, rules_version}` — fail-closed guard for operations-begin: `{valid: true, valid_until, ...}` or `-32012` when no valid pass approval exists for the payload + versions.
+
+Callers treat `-32012` as a policy denial (fail-closed), not a retryable error.

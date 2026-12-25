@@ -109,12 +109,14 @@ fn resolve_archive_dir(db_path: &Path) -> std::path::PathBuf {
 }
 
 pub mod action_store;
+pub mod compliance_store;
 pub mod token_store;
 // Shared secret (§12.1 second factor) Keychain source helpers — reused by fg-ipc PeerAuthorizer
 // (service fusion-guard, account shared-secret). Domain-separated from the token_store master key
 // (account token-key).
 pub mod secret_store;
 pub use action_store::{ActionError, ActionStore, PendingAction};
+pub use compliance_store::{ApprovalRow, ComplianceStore, ComplianceStoreError, ScanRow};
 pub use secret_store::{
     allow_insecure_secret_flag_set, generate_shared_secret, keychain_secret_get,
     keychain_secret_store, resolve_shared_secret, shared_secret_env_present, SecretError,
@@ -294,6 +296,9 @@ pub struct AuditStore {
     dead_letter_path: std::path::PathBuf,
     tokens: Arc<TokenStore>,
     actions: Arc<ActionStore>,
+    // Issue #62 (settlement P2): compliance scan verdicts + approvals, own
+    // physical DB (compliance.db) — no WAL contention with audit/token/action.
+    compliance: Arc<ComplianceStore>,
     // P1-2 (audit §1.6): master key (Keychain/env), not pre-derived. compute_event_hmac derives via
     // derive_chain_key per-row key_version (domain separation + versioning). Arc shared with the drain
     // thread + confirm.
@@ -462,11 +467,20 @@ impl AuditStore {
         action_conn
             .execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON; PRAGMA busy_timeout=5000;")
             .map_err(io_err)?;
-        // C21: after all connections open, harden the three DBs' db/-wal/-shm permissions to 0o600 (WAL files
+        // Issue #62: compliance store lives in its own physical DB compliance.db
+        // (independent WAL). Low write volume; isolation keeps the audit path clean.
+        let compliance_db_path = db_path.with_file_name("compliance.db");
+        let compliance_conn = Connection::open(&compliance_db_path).map_err(io_err)?;
+        let compliance = ComplianceStore::open(compliance_conn).map_err(|e| {
+            tracing::error!(error = %e, "compliance store open failed");
+            std::io::Error::other(e.to_string())
+        })?;
+        // C21: after all connections open, harden the DBs' db/-wal/-shm permissions to 0o600 (WAL files
         // have been created by the first connection by now).
         harden_db_perms(&audit_db_path);
         harden_db_perms(&token_db_path);
         harden_db_perms(&action_db_path);
+        harden_db_perms(&compliance_db_path);
         // A3/P1: read-only connection (read-only query_map, never contends with audit_writer).
         let read_conn = Connection::open(&audit_db_path).map_err(io_err)?;
         read_conn
@@ -533,6 +547,7 @@ impl AuditStore {
             chain_key,
             current_key_version: key_version,
             db_path: db_path.to_path_buf(),
+            compliance: Arc::new(compliance),
             archive_dir: resolve_archive_dir(db_path),
         })
     }
@@ -543,6 +558,10 @@ impl AuditStore {
 
     pub fn actions(&self) -> Arc<ActionStore> {
         self.actions.clone()
+    }
+
+    pub fn compliance(&self) -> Arc<ComplianceStore> {
+        self.compliance.clone()
     }
 
     pub fn audit_writer_handle(&self) -> Arc<Mutex<Connection>> {

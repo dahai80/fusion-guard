@@ -85,7 +85,7 @@ async fn tenant_isolation() {
     store
         .append_event("t1", &block, "rm -rf".into(), "r", "")
         .unwrap();
-    store.append_event("t2", &allow, "ls".into(), "r", "");
+    let _ = store.append_event("t2", &allow, "ls".into(), "r", "");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let t1 = store.list_events(Some("t1"), 10).unwrap();
