@@ -7,8 +7,8 @@ doc_type: changelog
 title: {zh: "fusion-guard 变更日志", en: "fusion-guard Changelog"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.17
-updated: 2026-12-15
+version: 0.2.0-rc.18
+updated: 2026-12-25
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -20,12 +20,20 @@ All notable changes to fusion-guard are documented here. Format follows [Keep a 
 
 ## [Unreleased]
 
-## [0.2.0-rc.15] — 2026-12-14 (patch)
+## [0.2.0-rc.18] — 2026-12-25 (patch)
 
-Denial-verdict contract documentation — closes issue #52.
+Single-authority material admission gate + deterministic compliance scan — closes issue #62 (settlement P2, `fusion-factory-platform-settlement-2026-12-25.md` §2.2).
 
 ### Added
-- `docs/guides/agent-integration.md`: new section "Denials are verdicts, not failure signals" — contract confirmation companion to fusion-gateway#820-#823. Structural guard denials (path traversal, dangerous command, sensitive-data hit) must not increment harness `consecutive_failures`; gateway escalation headers (#821) must never route a guard-blocked action to a stronger model for re-approval; escalation ladders key on genuine failures only. Consistent with H8 (L4 no confirm path).
+- `fg-compliance` crate (16th): `guard.admit.material` — deterministic material-scope admission gate consolidating the Go (`businesspilot.go`) + Python (`pilot_import.py`) duplicates in fusion-console; canonical reason vocabulary (`restricted`/`no_llm`/`local_only`/`unknown_scope`); gate applies to acquisition material only, kindless legacy lines stay gated (conservative). 41 tests incl. differential fuzz (seed 42, 1000 fact-sets × 3 kinds, 0 mismatches) against an independent reference port of the Python gate.
+- Full port of factory-ai `internal/compliance` scan semantics: rules_v1.json driven (25 rules, Tier 1 content blocks + Tier 2 deterministic review prompts, slots comparison with JPY 万円 and German "1.500,00 EUR" amount parsing, archive inspection for zip/tar/gzip — traversal, duplicate normalized names, symlink, special files, encrypted/unreadable entries, entry/size/depth budgets, 2000 entries/512MiB/depth-1 limits). Model review hook intentionally NOT ported (deterministic same-input-same-output constraint).
+- `guard.compliance.scan` — verdict persisted server-side (`compliance.db`, own physical file per P1-7 split) so approvals only honor decisions a real scan produced; artifacts arrive base64; scan + recheck go through the slow-task semaphore (P1-7).
+- `guard.compliance.approve` — binds a human approval to the exact presented verdict: block verdicts never approvable, ack ids must be a subset of presented current review ids, decision + policy/rules versions must match the persisted scan; violations → `-32012`.
+- `guard.compliance.recheck` — re-runs the scan: Tier 1 always blocks first, ack reuse only for identical payload/action/target/policy version, rules-only upgrade on a clean equivalent pass.
+- `guard.compliance.latest_pass` — fail-closed guard for operations-begin: `{valid, valid_until, ...}` or `-32012`.
+- `GuardError::ComplianceDenied` — wire `-32012` (stable code vocabulary, documented in `docs/guides/agent-integration.md`).
+- PyO3: `admit_material` / `compliance_scan` / `compliance_approve` / `compliance_recheck` / `compliance_latest_pass` on `NativeGuardClient`.
+- 7 UDS integration tests (`crates/fg-ipc/tests/compliance_ipc_test.rs`): admission truth table + tenant scoping, block-not-approvable, review→approve→latest_pass with denial paths, recheck ack reuse / new-payload isolation / Tier 1 wins, cross-tenant scan denial.
 
 ## [0.2.0-rc.17] — 2026-12-15 (patch)
 
@@ -49,6 +57,13 @@ PatchRedlineGuard + TraceSanitizer — closes issue #55.
 ### Fixed
 - `private_key` redaction pattern missed the plain `-----BEGIN PRIVATE KEY-----` PEM header (`[A-Z ]+` required an algorithm word); now `[A-Z ]*` — core DLP coverage fix found by the new trace tests.
 - `semantic_check_perf_baseline_under_cap` (P2-1) relaxed for debug builds (tree-sitter unoptimized 0.9-3.9s vs the 500ms release SLA) — guards the 4-grammar 27s regression, not CI machine noise.
+
+## [0.2.0-rc.15] — 2026-12-14 (patch)
+
+Denial-verdict contract documentation — closes issue #52.
+
+### Added
+- `docs/guides/agent-integration.md`: new section "Denials are verdicts, not failure signals" — contract confirmation companion to fusion-gateway#820-#823. Structural guard denials (path traversal, dangerous command, sensitive-data hit) must not increment harness `consecutive_failures`; gateway escalation headers (#821) must never route a guard-blocked action to a stronger model for re-approval; escalation ladders key on genuine failures only. Consistent with H8 (L4 no confirm path).
 
 ## [0.2.0-rc.14] — 2026-11-26 (patch)
 
