@@ -930,13 +930,6 @@ fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     if let Ok(s) = obj.extract::<String>() {
         return Ok(Value::String(s));
     }
-    if let Ok(list) = obj.try_iter() {
-        let mut arr = Vec::new();
-        for item in list {
-            arr.push(py_to_value(&item?)?);
-        }
-        return Ok(Value::Array(arr));
-    }
     if let Ok(dict) = obj.cast::<PyDict>() {
         let mut map = serde_json::Map::new();
         for (k, v) in dict.iter() {
@@ -944,6 +937,13 @@ fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
             map.insert(key, py_to_value(&v)?);
         }
         return Ok(Value::Object(map));
+    }
+    if let Ok(list) = obj.try_iter() {
+        let mut arr = Vec::new();
+        for item in list {
+            arr.push(py_to_value(&item?)?);
+        }
+        return Ok(Value::Array(arr));
     }
     Err(PyValueError::new_err(
         "compliance params must be dicts/lists/scalars",
