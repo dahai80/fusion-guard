@@ -76,6 +76,9 @@ impl CallerIdentity {
 pub struct IpcServer {
     engine: Arc<AuditEngine>,
     audit: Arc<AuditStore>,
+    // Issue #62 (settlement P2): deterministic compliance scanner (rules_v1
+    // embedded). None = rules failed to load → compliance methods fail closed.
+    compliance_scanner: Option<Arc<fg_compliance::Scanner>>,
     conn_sem: Arc<Semaphore>,
     req_sem: Arc<Semaphore>,
     // P1-7 (audit §P1-7): dedicated slow-task rate-limit slots — prevent large-table verify / federated network calls from saturating the blocking pool and starving interception.
@@ -120,6 +123,7 @@ impl IpcServer {
         Self {
             engine: Arc::new(engine),
             audit,
+            compliance_scanner: build_compliance_scanner(),
             conn_sem: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             req_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_REQS)),
             slow_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_SLOW)),
@@ -140,6 +144,7 @@ impl IpcServer {
         Self {
             engine: Arc::new(engine),
             audit,
+            compliance_scanner: build_compliance_scanner(),
             conn_sem: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             req_sem: Arc::new(Semaphore::new(permits)),
             slow_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_SLOW)),
@@ -160,6 +165,7 @@ impl IpcServer {
         Self {
             engine: Arc::new(engine),
             audit,
+            compliance_scanner: build_compliance_scanner(),
             conn_sem: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             req_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_REQS)),
             slow_sem: Arc::new(Semaphore::new(slow_permits)),
@@ -941,6 +947,351 @@ impl IpcServer {
                 );
                 Ok(serde_json::to_value(&p)?)
             }
+            // Issue #62 (settlement P2): single-authority material-scope admission
+            // gate (contract 01). Canonical reason vocabulary: restricted / no_llm /
+            // local_only / unknown_scope. Gate applies to acquisition material only;
+            // kindless legacy lines stay gated (conservative). Deterministic.
+            "guard.admit.material" => {
+                let tenant_id =
+                    s_param(&req.params, "tenant_id", 0).ok_or(GuardError::InvalidParams)?;
+                if !identity.tenant_allowed(tenant_id) {
+                    tracing::warn!(method = "guard.admit.material", uid = identity.uid, tenant = %tenant_id, "cross-tenant admit denied (P0-1)");
+                    return Err(GuardError::Unauthorized(
+                        "tenant not authorized for caller".into(),
+                    ));
+                }
+                let source = s_param(&req.params, "source", 1).unwrap_or("");
+                let kind = s_param(&req.params, "kind", 2);
+                let facts = req
+                    .params
+                    .get("facts")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                let decision = fg_compliance::admit_material(kind, &facts);
+                tracing::info!(
+                    method = "guard.admit.material",
+                    tenant = %tenant_id,
+                    source = %source,
+                    kind = ?kind,
+                    decision = %decision.decision,
+                    "admit.material handled"
+                );
+                Ok(serde_json::to_value(&decision)?)
+            }
+            // Issue #62: deterministic compliance scan (rules_v1 driven Tier 1 blocks +
+            // Tier 2 deterministic review prompts, slots comparison, archive budgets).
+            // Verdict is persisted so approve can only honor decisions a real scan
+            // produced for the exact payload. Artifacts arrive base64-encoded.
+            "guard.compliance.scan" => {
+                let scanner = compliance_scanner_or_err(&self.compliance_scanner)?;
+                let tenant_id =
+                    s_param(&req.params, "tenant_id", 0).ok_or(GuardError::InvalidParams)?;
+                if !identity.tenant_allowed(tenant_id) {
+                    tracing::warn!(method = "guard.compliance.scan", uid = identity.uid, tenant = %tenant_id, "cross-tenant compliance scan denied (P0-1)");
+                    return Err(GuardError::Unauthorized(
+                        "tenant not authorized for caller".into(),
+                    ));
+                }
+                let scan_req = parse_scan_request(&req.params, tenant_id)?;
+                let verdict = scanner.scan(&scan_req).map_err(|e| match e {
+                    fg_compliance::ComplianceError::InvalidRequest(_) => GuardError::InvalidParams,
+                    other => GuardError::Engine(other.to_string()),
+                })?;
+                self.audit
+                    .compliance()
+                    .upsert_scan(
+                        tenant_id,
+                        &scan_req.action,
+                        &scan_req.target,
+                        &verdict.payload_hash,
+                        &verdict.policy_version,
+                        &verdict.rules_version,
+                        &verdict.decision,
+                        now_unix(),
+                    )
+                    .map_err(|e| {
+                        tracing::error!(error = %e, "compliance scan verdict persist failed");
+                        GuardError::Engine("compliance persist failed".into())
+                    })?;
+                tracing::info!(
+                    method = "guard.compliance.scan",
+                    tenant = %tenant_id,
+                    decision = %verdict.decision,
+                    payload = %&verdict.payload_hash[..verdict.payload_hash.len().min(12)],
+                    "compliance.scan handled"
+                );
+                Ok(serde_json::to_value(&verdict)?)
+            }
+            // Issue #62: human approval binding for the exact verdict the operator
+            // saw. Block verdicts are never approvable; acknowledged review IDs must
+            // be a subset of the presented current review IDs. No global exemption.
+            "guard.compliance.approve" => {
+                let tenant_id =
+                    s_param(&req.params, "tenant_id", 0).ok_or(GuardError::InvalidParams)?;
+                if !identity.tenant_allowed(tenant_id) {
+                    tracing::warn!(method = "guard.compliance.approve", uid = identity.uid, tenant = %tenant_id, "cross-tenant compliance approve denied (P0-1)");
+                    return Err(GuardError::Unauthorized(
+                        "tenant not authorized for caller".into(),
+                    ));
+                }
+                let action = s_param(&req.params, "action", 1).ok_or(GuardError::InvalidParams)?;
+                let target = s_param(&req.params, "target", 2).ok_or(GuardError::InvalidParams)?;
+                let payload_hash =
+                    s_param(&req.params, "payload_hash", 3).ok_or(GuardError::InvalidParams)?;
+                let policy_version =
+                    s_param(&req.params, "policy_version", 4).ok_or(GuardError::InvalidParams)?;
+                let rules_version =
+                    s_param(&req.params, "rules_version", 5).ok_or(GuardError::InvalidParams)?;
+                let decision =
+                    s_param(&req.params, "decision", 6).ok_or(GuardError::InvalidParams)?;
+                let actor = s_param(&req.params, "actor", 7).ok_or(GuardError::InvalidParams)?;
+                let current_ids: Vec<String> = req
+                    .params
+                    .get("current_review_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let ack_ids: Vec<String> = req
+                    .params
+                    .get("acknowledged_review_ids")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let valid_until = req
+                    .params
+                    .get("valid_until")
+                    .and_then(|v| v.as_i64())
+                    .ok_or(GuardError::InvalidParams)?;
+                if tenant_id.is_empty()
+                    || action.is_empty()
+                    || target.is_empty()
+                    || payload_hash.is_empty()
+                    || actor.is_empty()
+                {
+                    return Err(GuardError::InvalidParams);
+                }
+                let now = now_unix();
+                if valid_until <= now {
+                    return Err(GuardError::ComplianceDenied(
+                        "approval validity expired".into(),
+                    ));
+                }
+                if decision == "block" {
+                    return Err(GuardError::ComplianceDenied(
+                        "block verdict cannot be approved".into(),
+                    ));
+                }
+                if decision != "pass" && decision != "review" {
+                    return Err(GuardError::InvalidParams);
+                }
+                let cur: std::collections::HashSet<&String> = current_ids.iter().collect();
+                for id in &ack_ids {
+                    if !cur.contains(id) {
+                        return Err(GuardError::ComplianceDenied(format!(
+                            "acknowledged review id not part of presented verdict: {}",
+                            id
+                        )));
+                    }
+                }
+                let store = self.audit.compliance();
+                let persisted = store
+                    .get_scan(tenant_id, action, target, payload_hash)
+                    .map_err(|e| GuardError::Engine(e.to_string()))?
+                    .ok_or_else(|| {
+                        tracing::warn!(tenant = %tenant_id, payload = %&payload_hash[..payload_hash.len().min(12)], "approve with no persisted scan verdict");
+                        GuardError::ComplianceDenied("no server-side scan recorded for payload".into())
+                    })?;
+                if persisted.decision != decision
+                    || persisted.policy_version != policy_version
+                    || persisted.rules_version != rules_version
+                {
+                    return Err(GuardError::ComplianceDenied(
+                        "approval decision/versions must match the persisted scan".into(),
+                    ));
+                }
+                let row = store
+                    .upsert_approval(
+                        tenant_id,
+                        action,
+                        target,
+                        payload_hash,
+                        policy_version,
+                        rules_version,
+                        &ack_ids,
+                        valid_until,
+                        actor,
+                        decision,
+                        now,
+                    )
+                    .map_err(|e| GuardError::Engine(e.to_string()))?;
+                tracing::info!(
+                    method = "guard.compliance.approve",
+                    tenant = %tenant_id,
+                    action = %action,
+                    payload = %&payload_hash[..payload_hash.len().min(12)],
+                    acks = ack_ids.len(),
+                    actor = %actor,
+                    "compliance approval persisted"
+                );
+                Ok(serde_json::json!({
+                    "id": row.id,
+                    "tenant_id": tenant_id,
+                    "action": action,
+                    "target": target,
+                    "payload_hash": payload_hash,
+                    "policy_version": row.policy_version,
+                    "rules_version": row.rules_version,
+                    "acknowledged_review_ids": row.acknowledged_review_ids,
+                    "valid_until": row.valid_until,
+                    "created_at": row.created_ts,
+                    "updated_at": row.updated_ts
+                }))
+            }
+            // Issue #62: re-run the scan and diff current prompts against the
+            // persisted approval. Acknowledgements reuse only for the identical
+            // payload/action/target/policy version; Tier 1 hits always block first.
+            "guard.compliance.recheck" => {
+                let scanner = compliance_scanner_or_err(&self.compliance_scanner)?;
+                let tenant_id =
+                    s_param(&req.params, "tenant_id", 0).ok_or(GuardError::InvalidParams)?;
+                if !identity.tenant_allowed(tenant_id) {
+                    tracing::warn!(method = "guard.compliance.recheck", uid = identity.uid, tenant = %tenant_id, "cross-tenant compliance recheck denied (P0-1)");
+                    return Err(GuardError::Unauthorized(
+                        "tenant not authorized for caller".into(),
+                    ));
+                }
+                let action = s_param(&req.params, "action", 1).ok_or(GuardError::InvalidParams)?;
+                let target = s_param(&req.params, "target", 2).ok_or(GuardError::InvalidParams)?;
+                let scan_params = req
+                    .params
+                    .get("scan")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                let mut scan_req =
+                    parse_scan_request(&serde_json::json!({"scan_root": scan_params}), tenant_id)?;
+                scan_req.action = action.to_string();
+                scan_req.target = target.to_string();
+                let mut verdict = scanner.scan(&scan_req).map_err(|e| match e {
+                    fg_compliance::ComplianceError::InvalidRequest(_) => GuardError::InvalidParams,
+                    other => GuardError::Engine(other.to_string()),
+                })?;
+                self.audit
+                    .compliance()
+                    .upsert_scan(
+                        tenant_id,
+                        &scan_req.action,
+                        &scan_req.target,
+                        &verdict.payload_hash,
+                        &verdict.policy_version,
+                        &verdict.rules_version,
+                        &verdict.decision,
+                        now_unix(),
+                    )
+                    .map_err(|e| GuardError::Engine(e.to_string()))?;
+                if verdict.decision == "block" {
+                    return Ok(serde_json::to_value(&verdict)?);
+                }
+                let store = self.audit.compliance();
+                let approval = store
+                    .get_approval(tenant_id, action, target, &verdict.payload_hash)
+                    .map_err(|e| GuardError::Engine(e.to_string()))?;
+                let approval = match approval {
+                    Some(a) => a,
+                    // New payload (or target/action change): no acknowledgement reuse.
+                    None => return Ok(serde_json::to_value(&verdict)?),
+                };
+                let now = now_unix();
+                if approval.policy_version != verdict.policy_version || approval.valid_until < now {
+                    tracing::info!(
+                        tenant = %tenant_id,
+                        policy = %approval.policy_version,
+                        current = %verdict.policy_version,
+                        valid_until = approval.valid_until,
+                        "compliance approval invalidated on recheck"
+                    );
+                    return Ok(serde_json::to_value(&verdict)?);
+                }
+                let ack_set: std::collections::HashSet<&String> =
+                    approval.acknowledged_review_ids.iter().collect();
+                let unacked: Vec<&String> = verdict
+                    .current_review_ids
+                    .iter()
+                    .filter(|id| !ack_set.contains(id))
+                    .collect();
+                verdict.acknowledged_review_ids = approval.acknowledged_review_ids.clone();
+                verdict.valid_until = approval.valid_until;
+                if !unacked.is_empty() {
+                    verdict.decision = "review".to_string();
+                    return Ok(serde_json::to_value(&verdict)?);
+                }
+                verdict.decision = "pass".to_string();
+                // Rules-only upgrade: a clean equivalent pass preserves the approval.
+                store
+                    .update_approval_rules_version(
+                        tenant_id,
+                        action,
+                        target,
+                        &verdict.payload_hash,
+                        &verdict.rules_version,
+                        now,
+                    )
+                    .map_err(|e| GuardError::Engine(e.to_string()))?;
+                Ok(serde_json::to_value(&verdict)?)
+            }
+            // Issue #62: fail-closed guard for operations-begin methods — compare the
+            // latest pass approval against the current policy/rules versions.
+            "guard.compliance.latest_pass" => {
+                let tenant_id =
+                    s_param(&req.params, "tenant_id", 0).ok_or(GuardError::InvalidParams)?;
+                if !identity.tenant_allowed(tenant_id) {
+                    tracing::warn!(method = "guard.compliance.latest_pass", uid = identity.uid, tenant = %tenant_id, "cross-tenant compliance latest_pass denied (P0-1)");
+                    return Err(GuardError::Unauthorized(
+                        "tenant not authorized for caller".into(),
+                    ));
+                }
+                let action = s_param(&req.params, "action", 1).ok_or(GuardError::InvalidParams)?;
+                let target = s_param(&req.params, "target", 2).ok_or(GuardError::InvalidParams)?;
+                let payload_hash =
+                    s_param(&req.params, "payload_hash", 3).ok_or(GuardError::InvalidParams)?;
+                let policy_version =
+                    s_param(&req.params, "policy_version", 4).ok_or(GuardError::InvalidParams)?;
+                let rules_version =
+                    s_param(&req.params, "rules_version", 5).ok_or(GuardError::InvalidParams)?;
+                let row = self
+                    .audit
+                    .compliance()
+                    .get_approval(tenant_id, action, target, payload_hash)
+                    .map_err(|e| GuardError::Engine(e.to_string()))?
+                    .ok_or_else(|| {
+                        GuardError::ComplianceDenied("no valid pass approval for payload".into())
+                    })?;
+                let now = now_unix();
+                if row.valid_until < now {
+                    return Err(GuardError::ComplianceDenied(
+                        "latest pass approval expired".into(),
+                    ));
+                }
+                if row.policy_version != policy_version || row.rules_version != rules_version {
+                    return Err(GuardError::ComplianceDenied(
+                        "latest pass version mismatch".into(),
+                    ));
+                }
+                tracing::info!(method = "guard.compliance.latest_pass", tenant = %tenant_id, action = %action, "latest_pass verified");
+                Ok(serde_json::json!({
+                    "valid": true,
+                    "valid_until": row.valid_until,
+                    "policy_version": row.policy_version,
+                    "rules_version": row.rules_version
+                }))
+            }
             "guard.audit.verify" => {
                 // P0-1 (audit §1.1): verify is tenant-scoped. Non-admin → forced to its authorized tenant
                 // (cutting off cross-tenant row-count leakage). Admin → accepts the wire tenant_id or None (global).
@@ -1137,6 +1488,9 @@ fn is_slow_method(method: &str) -> bool {
     matches!(
         method,
         "guard.audit.verify"
+            // Issue #62: archive decompression can burn real CPU — cap concurrent scans.
+            | "guard.compliance.scan"
+            | "guard.compliance.recheck"
             | "guard.cluster.audit.fetch"
             | "guard.cluster.epoch.sync"
             | "guard.cluster.confirm.relay"
@@ -1196,6 +1550,98 @@ fn truncate_field(s: &str, max: usize) -> String {
     }
 }
 
+// Issue #62 (settlement P2): build the embedded rules_v1 scanner once at
+// server construction. Failure is practically impossible (embedded JSON,
+// contract-tested) but never silently skipped: compliance methods then
+// return a fail-closed engine error instead of scanning with no rules.
+fn build_compliance_scanner() -> Option<Arc<fg_compliance::Scanner>> {
+    match fg_compliance::Scanner::new() {
+        Ok(sc) => Some(Arc::new(sc)),
+        Err(e) => {
+            tracing::error!(error = %e, "compliance scanner init failed — compliance methods fail closed");
+            None
+        }
+    }
+}
+
+fn compliance_scanner_or_err(
+    sc: &Option<Arc<fg_compliance::Scanner>>,
+) -> std::result::Result<Arc<fg_compliance::Scanner>, GuardError> {
+    sc.clone()
+        .ok_or_else(|| GuardError::Engine("compliance scanner unavailable".into()))
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// Issue #62: parse the wire scan request. Artifacts arrive as
+// [{name, content_b64, sow_declared}]; content decodes to raw bytes.
+fn parse_scan_request(
+    params: &Value,
+    tenant_id: &str,
+) -> std::result::Result<fg_compliance::ScanRequest, GuardError> {
+    use base64::Engine as _;
+    // Two wire shapes: the full request at the top level (scan) or nested
+    // under "scan" (recheck passes {"scan": {...}}).
+    let root: &serde_json::Map<String, Value> =
+        match params.get("scan_root").and_then(|v| v.as_object()) {
+            Some(m) => m,
+            None => match params.as_object() {
+                Some(m) => m,
+                None => return Err(GuardError::InvalidParams),
+            },
+        };
+    let scan_obj = root.get("scan").and_then(|v| v.as_object()).unwrap_or(root);
+    let get_str = |k: &str| scan_obj.get(k).and_then(|v| v.as_str()).map(String::from);
+    let action = get_str("action").ok_or(GuardError::InvalidParams)?;
+    let target = get_str("target").ok_or(GuardError::InvalidParams)?;
+    let policy_version = get_str("policy_version").ok_or(GuardError::InvalidParams)?;
+    let slots = |k: &str| -> std::result::Result<Vec<fg_compliance::Slot>, GuardError> {
+        match scan_obj.get(k) {
+            None | Some(Value::Null) => Ok(vec![]),
+            Some(v) => serde_json::from_value(v.clone()).map_err(|_| GuardError::InvalidParams),
+        }
+    };
+    let mut artifacts = Vec::new();
+    if let Some(arr) = scan_obj.get("artifacts").and_then(|v| v.as_array()) {
+        for a in arr {
+            let name = a
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .ok_or(GuardError::InvalidParams)?;
+            let content = match a.get("content_b64") {
+                Some(Value::String(b64)) => base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|_| GuardError::InvalidParams)?,
+                _ => Vec::new(),
+            };
+            let sow_declared = a
+                .get("sow_declared")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            artifacts.push(fg_compliance::Artifact {
+                name,
+                content,
+                sow_declared,
+            });
+        }
+    }
+    Ok(fg_compliance::ScanRequest {
+        tenant_id: tenant_id.to_string(),
+        action,
+        target,
+        policy_version,
+        approved_slots: slots("approved_slots")?,
+        observed_slots: slots("observed_slots")?,
+        artifacts,
+    })
+}
+
 fn err_code(e: &GuardError) -> i32 {
     match e {
         GuardError::Unauthorized(_) => -32001,
@@ -1204,6 +1650,9 @@ fn err_code(e: &GuardError) -> i32 {
         GuardError::Forbidden => -32001,
         GuardError::RateLimited => -32002,
         GuardError::StaleEpoch { .. } => -32003,
+        // Issue #62: compliance policy denial (fail-closed) — distinct code so
+        // consumers can cache/branch on it (stable code vocabulary).
+        GuardError::ComplianceDenied(_) => -32012,
         GuardError::Engine(_) => -32010,
         GuardError::InvalidParams => -32602,
         GuardError::MethodNotFound => -32601,
@@ -1230,6 +1679,7 @@ fn err_wire_msg(e: &GuardError) -> String {
         // P2-3: generic message for an invalid protocol version.
         GuardError::InvalidRequest => "invalid request: jsonrpc must be 2.0".into(),
         GuardError::Engine(_) => "guard engine error".into(),
+        GuardError::ComplianceDenied(_) => "compliance denied".into(),
         GuardError::Serde(_) => "serialization error".into(),
         GuardError::Io(_) => "io error".into(),
     }

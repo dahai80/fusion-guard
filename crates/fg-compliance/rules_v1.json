@@ -1,0 +1,135 @@
+{
+  "version": "v1",
+  "limits": {
+    "max_entries": 2000,
+    "max_bytes": 536870912,
+    "max_depth": 1
+  },
+  "rules": [
+    {
+      "id": "amount-mismatch",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "currency-mismatch",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "account-mismatch",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "deadline-mismatch",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "unresolvable-amount",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "contact-info",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "off-platform-payment",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "credentials",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "prohibited-metadata",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "host-path-leak",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "env-file",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-path-traversal",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-duplicate-entry",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-link",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-special-file",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-encrypted",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-entry-limit",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-size-limit",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "archive-depth-limit",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "unknown-format",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "prompt-injection",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "tier2-ambiguous-commitment",
+      "revision": 1,
+      "tier": 2
+    },
+    {
+      "id": "tier2-authorship-unclear",
+      "revision": 1,
+      "tier": 2
+    },
+    {
+      "id": "unreadable-content",
+      "revision": 1,
+      "tier": 1
+    },
+    {
+      "id": "slot-mismatch",
+      "revision": 1,
+      "tier": 1
+    }
+  ]
+}

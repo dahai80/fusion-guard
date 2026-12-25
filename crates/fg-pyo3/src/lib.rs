@@ -726,6 +726,170 @@ impl PyGuardClient {
             tampered,
         })
     }
+
+    /// admit_material(tenant_id, source, kind=None, facts=None) -> dict
+    /// Issue #62: single-authority material-scope admission gate. Deterministic
+    /// decision: "admit" or "blocked_scope" with reason restricted/no_llm/local_only/unknown_scope.
+    #[pyo3(signature = (tenant_id, source, kind=None, facts=None))]
+    fn admit_material(
+        &self,
+        py: Python<'_>,
+        tenant_id: String,
+        source: String,
+        kind: Option<String>,
+        facts: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut params = serde_json::json!({ "tenant_id": tenant_id, "source": source });
+        if let Some(k) = kind {
+            params["kind"] = Value::String(k);
+        }
+        if let Some(f) = facts {
+            params["facts"] = py_to_value(f)?;
+        }
+        let res = self
+            .client()
+            .call("guard.admit.material", params)
+            .map_err(map_rpc_err)?;
+        json_to_py(py, res)
+    }
+
+    /// compliance_scan(tenant_id, action, target, policy_version, artifacts=None,
+    ///                 approved_slots=None, observed_slots=None) -> dict
+    /// Issue #62: deterministic compliance scan (rules_v1). artifacts is a list of dicts
+    /// {name, content_b64, sow_declared}; slots are lists of {field_path, kind, value}.
+    #[pyo3(signature = (tenant_id, action, target, policy_version, artifacts=None, approved_slots=None, observed_slots=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn compliance_scan(
+        &self,
+        py: Python<'_>,
+        tenant_id: String,
+        action: String,
+        target: String,
+        policy_version: String,
+        artifacts: Option<&Bound<'_, PyAny>>,
+        approved_slots: Option<&Bound<'_, PyAny>>,
+        observed_slots: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut params = serde_json::json!({
+            "tenant_id": tenant_id,
+            "action": action,
+            "target": target,
+            "policy_version": policy_version,
+        });
+        if let Some(a) = artifacts {
+            params["artifacts"] = py_to_value(a)?;
+        }
+        if let Some(s) = approved_slots {
+            params["approved_slots"] = py_to_value(s)?;
+        }
+        if let Some(s) = observed_slots {
+            params["observed_slots"] = py_to_value(s)?;
+        }
+        let res = self
+            .client()
+            .call("guard.compliance.scan", params)
+            .map_err(map_rpc_err)?;
+        json_to_py(py, res)
+    }
+
+    /// compliance_approve(tenant_id, action, target, payload_hash, policy_version,
+    ///                    rules_version, decision, actor, current_review_ids,
+    ///                    acknowledged_review_ids, valid_until) -> dict
+    /// Issue #62: bind a human approval to the exact presented verdict. Block verdicts are
+    /// never approvable (ComplianceDenied -32012); ack ids must be a subset of current ids.
+    #[pyo3(signature = (tenant_id, action, target, payload_hash, policy_version, rules_version, decision, actor, current_review_ids, acknowledged_review_ids, valid_until))]
+    #[allow(clippy::too_many_arguments)]
+    fn compliance_approve(
+        &self,
+        py: Python<'_>,
+        tenant_id: String,
+        action: String,
+        target: String,
+        payload_hash: String,
+        policy_version: String,
+        rules_version: String,
+        decision: String,
+        actor: String,
+        current_review_ids: &Bound<'_, PyAny>,
+        acknowledged_review_ids: &Bound<'_, PyAny>,
+        valid_until: i64,
+    ) -> PyResult<Py<PyAny>> {
+        let params = serde_json::json!({
+            "tenant_id": tenant_id,
+            "action": action,
+            "target": target,
+            "payload_hash": payload_hash,
+            "policy_version": policy_version,
+            "rules_version": rules_version,
+            "decision": decision,
+            "actor": actor,
+            "current_review_ids": py_to_value(current_review_ids)?,
+            "acknowledged_review_ids": py_to_value(acknowledged_review_ids)?,
+            "valid_until": valid_until,
+        });
+        let res = self
+            .client()
+            .call("guard.compliance.approve", params)
+            .map_err(map_rpc_err)?;
+        json_to_py(py, res)
+    }
+
+    /// compliance_recheck(tenant_id, action, target, scan=None) -> dict
+    /// Issue #62: re-run the scan and diff current prompts against the persisted approval.
+    /// scan is the same shape as compliance_scan params (minus tenant_id).
+    #[pyo3(signature = (tenant_id, action, target, scan=None))]
+    fn compliance_recheck(
+        &self,
+        py: Python<'_>,
+        tenant_id: String,
+        action: String,
+        target: String,
+        scan: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut params = serde_json::json!({
+            "tenant_id": tenant_id,
+            "action": action,
+            "target": target,
+        });
+        if let Some(s) = scan {
+            params["scan"] = py_to_value(s)?;
+        }
+        let res = self
+            .client()
+            .call("guard.compliance.recheck", params)
+            .map_err(map_rpc_err)?;
+        json_to_py(py, res)
+    }
+
+    /// compliance_latest_pass(tenant_id, action, target, payload_hash, policy_version, rules_version) -> dict
+    /// Issue #62: fail-closed guard for operations-begin — {valid: true, valid_until, ...} or
+    /// ComplianceDenied (-32012) when no valid pass approval exists for the payload + versions.
+    #[pyo3(signature = (tenant_id, action, target, payload_hash, policy_version, rules_version))]
+    #[allow(clippy::too_many_arguments)]
+    fn compliance_latest_pass(
+        &self,
+        py: Python<'_>,
+        tenant_id: String,
+        action: String,
+        target: String,
+        payload_hash: String,
+        policy_version: String,
+        rules_version: String,
+    ) -> PyResult<Py<PyAny>> {
+        let params = serde_json::json!({
+            "tenant_id": tenant_id,
+            "action": action,
+            "target": target,
+            "payload_hash": payload_hash,
+            "policy_version": policy_version,
+            "rules_version": rules_version,
+        });
+        let res = self
+            .client()
+            .call("guard.compliance.latest_pass", params)
+            .map_err(map_rpc_err)?;
+        json_to_py(py, res)
+    }
 }
 
 impl PyGuardClient {
@@ -741,6 +905,49 @@ impl PyGuardClient {
 // Direct conversion recursively builds the Python objects; f64 goes through PyO3's native f64 injection — exact precision, zero imports.
 fn json_to_py(py: Python, val: Value) -> PyResult<Py<PyAny>> {
     value_to_obj(py, &val)
+}
+
+// Issue #62: reverse of value_to_obj — convert a Python dict/list/scalar into serde_json::Value
+// for the compliance method params (no pyo3 serde feature; mirrors the manual conversion above).
+fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if obj.is_none() {
+        return Ok(Value::Null);
+    }
+    if let Ok(b) = obj.extract::<bool>() {
+        return Ok(Value::Bool(b));
+    }
+    if let Ok(i) = obj.extract::<i64>() {
+        return Ok(Value::Number(i.into()));
+    }
+    if let Ok(u) = obj.extract::<u64>() {
+        return Ok(serde_json::Number::from(u).into());
+    }
+    if let Ok(f) = obj.extract::<f64>() {
+        return Ok(serde_json::Number::from_f64(f)
+            .map(Value::Number)
+            .unwrap_or(Value::Null));
+    }
+    if let Ok(s) = obj.extract::<String>() {
+        return Ok(Value::String(s));
+    }
+    if let Ok(list) = obj.try_iter() {
+        let mut arr = Vec::new();
+        for item in list {
+            arr.push(py_to_value(&item?)?);
+        }
+        return Ok(Value::Array(arr));
+    }
+    if let Ok(dict) = obj.cast::<PyDict>() {
+        let mut map = serde_json::Map::new();
+        for (k, v) in dict.iter() {
+            let key: String = k.extract()?;
+            map.insert(key, py_to_value(&v)?);
+        }
+        return Ok(Value::Object(map));
+    }
+    Err(PyValueError::new_err(
+        "compliance params must be dicts/lists/scalars",
+    ))
 }
 
 fn value_to_obj(py: Python, val: &Value) -> PyResult<Py<PyAny>> {

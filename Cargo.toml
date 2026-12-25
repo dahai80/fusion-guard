@@ -15,6 +15,7 @@ members = [
     "crates/fg-pyo3",
     "crates/fg-cluster",
     "crates/fg-patch",
+    "crates/fg-compliance",
     "crates/fg-bin",
 ]
 
