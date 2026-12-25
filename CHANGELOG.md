@@ -7,7 +7,7 @@ doc_type: changelog
 title: {zh: "fusion-guard 变更日志", en: "fusion-guard Changelog"}
 audience: engineer
 status: draft
-version: 0.2.0-rc.18
+version: 0.2.0-rc.19
 updated: 2026-12-25
 owner: "@dahai"
 source_of_truth:
@@ -19,6 +19,13 @@ source_of_truth:
 All notable changes to fusion-guard are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/), semver versioning.
 
 ## [Unreleased]
+
+## [0.2.0-rc.19] — 2026-12-25 (patch)
+
+PyO3 dict-param fix for the rc.18 compliance bindings.
+
+### Fixed
+- `py_to_value` (fg-pyo3) tried iteration before the `PyDict` cast, so every dict param (`facts`, `artifacts`, slots) became an array of its keys — `guard.admit.material` saw `facts=["restricted"]` and the restricted flag never reached the gate. Dicts now cast first, lists/tuples fall back to iteration. Found by the rc.18 live smoke (raw UDS wire correct; only the PyO3 layer mangled it).
 
 ## [0.2.0-rc.18] — 2026-12-25 (patch)
 
